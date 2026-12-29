@@ -163,6 +163,9 @@ button:focus-visible{outline:2px solid var(--accent)!important;outline-offset:1p
 #vrModal h3{margin:0 0 8px;font-size:17px}
 #vrModal ul{margin:8px 0 12px;padding-left:18px;font-size:13px;color:var(--muted)}
 #vrModal li{margin:4px 0}
+#vrModal .vm-turn{display:flex;align-items:center;gap:6px;margin:10px 0 4px;font-size:12.5px;color:var(--muted);flex-wrap:wrap}
+#vrModal .vm-turn button{padding:5px 10px;border-radius:8px;font-size:12px}
+#vrModal .vm-turn button.on{background:var(--accent);color:var(--accent-ink)}
 #vrModal .vm-btns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
 #vrModal button,#vrModal a.vm-btn{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:9px 14px;border-radius:10px;font-size:13px;font-weight:600;background:rgba(127,127,127,.15);color:var(--text);text-decoration:none}
 #vrModal button.primary,#vrModal a.vm-btn.primary{background:var(--accent);color:var(--accent-ink)}
@@ -228,12 +231,14 @@ button:focus-visible{outline:2px solid var(--accent)!important;outline-offset:1p
     <h3 id="vrModalTitle">VR-режим для Oculus / Meta Quest 2</h3>
     <p id="vrModalMsg" style="margin:0 0 8px">Чтобы войти в виртуальную реальность, откройте эту ссылку по <b>HTTPS</b> в браузере шлема <b>Meta Quest Browser</b> и нажмите <b>«VR (Quest 2)»</b>.</p>
     <ul>
-      <li><b>Левый стик</b> — плавная ходьба по квартире</li>
-      <li><b>Правый стик</b> — поворот шагами по 30°</li>
-      <li><b>Курок (Trigger)</b> — телепортация в точку на полу</li>
-      <li><b>Хват (Grip)</b> — взять и передвинуть мебель (стик крутит)</li>
-      <li><b>B / Y</b> — удалить/скрыть наведённый предмет, <b>A / X</b> — отмена</li>
+      <li><b>Правый стик</b> — плавная ходьба (вперёд/назад/вбок)</li>
+      <li><b>Левый стик (влево/вправо)</b> — поворот обзора (как в VR Sketch, без увода в сторону)</li>
+      <li><b>Курок (Trigger)</b> — телепортация по дуге (голубое кольцо — можно, красное — стена)</li>
+      <li><b>Хват (Grip) на пустом месте</b> — тянуть себя по комнате как в VR Sketch</li>
+      <li><b>Хват (Grip) на мебели</b> — двигать предмет (левый стик вращает)</li>
+      <li><b>B / Y</b> — удалить/скрыть предмет, <b>A / X</b> — отмена, <b>нажатие на левый стик</b> — шаг поворота</li>
     </ul>
+    <div class="vm-turn"><span>Шаг поворота:</span><button type="button" data-turn="60">60°</button><button type="button" data-turn="90">90°</button><button type="button" data-turn="0">Плавный</button></div>
     <div class="vm-btns">
       <a id="vrOpenQuest" class="vm-btn quest" href="#">Открыть в Meta Quest Browser</a>
       <button id="vrCopyUrl" class="primary">Скопировать ссылку</button>
@@ -5270,6 +5275,72 @@ var __vrTeleRing = (function(){
 })();
 Ss.add(__vrTeleRing);
 
+var __vrTurnKey = "kvartira3d_vr_turn";
+var __vrTurnDeg = (function(){
+  try{
+    let v = localStorage.getItem(__vrTurnKey);
+    if(v === "0" || v === "60" || v === "90") return Number(v);
+  }catch(_){}
+  return 60;
+})();
+
+var __vrTeleArc = (function(){
+  let segs = 24;
+  let verts = new Float32Array((segs + 1) * 3);
+  let g = new Ft();
+  g.setAttribute("position", new bt(verts, 3));
+  let l = new ps(g, new Ti({ color: 0x22d3ee, transparent: true, opacity: 0.9 }));
+  l.visible = false;
+  l.frustumCulled = false;
+  return l;
+})();
+Ss.add(__vrTeleArc);
+
+function __computeTeleArc(ray){
+  let segs = 24;
+  let arr = __vrTeleArc.geometry.attributes.position.array;
+  let vx = ray.dir.x * 5.2, vy = ray.dir.y * 5.2, vz = ray.dir.z * 5.2;
+  let px = ray.origin.x, py = ray.origin.y, pz = ray.origin.z;
+  let gAcc = -9.8, dt = 0.055;
+  let hitPt = null;
+  arr[0] = px; arr[1] = py; arr[2] = pz;
+  for(let i = 1; i <= segs; i++){
+    let nx = px + vx * dt;
+    let ny = py + vy * dt + 0.5 * gAcc * dt * dt;
+    let nz = pz + vz * dt;
+    vy += gAcc * dt;
+    if(!hitPt && ny <= 0){
+      let denom = py - ny;
+      let t = denom > 1e-5 ? py / denom : 0;
+      let hx = px + (nx - px) * t;
+      let hz = pz + (nz - pz) * t;
+      hitPt = new R(hx, 0, hz);
+      px = hx; py = 0.01; pz = hz;
+    } else if(hitPt){
+      px = hitPt.x; py = 0.01; pz = hitPt.z;
+    } else {
+      px = nx; py = ny; pz = nz;
+    }
+    arr[i*3] = px; arr[i*3+1] = py; arr[i*3+2] = pz;
+  }
+  __vrTeleArc.geometry.attributes.position.needsUpdate = true;
+  if(!hitPt) return { point: null, valid: false };
+  let valid = hitPt.x >= __aptBounds.minX + 0.25 && hitPt.x <= __aptBounds.maxX - 0.25 &&
+              hitPt.z >= __aptBounds.minZ + 0.25 && hitPt.z <= __aptBounds.maxZ - 0.25;
+  return { point: hitPt, valid };
+}
+
+function __syncVrTurnButtons(){
+  for(let b of document.querySelectorAll("#vrModal [data-turn]")){
+    b.classList.toggle("on", Number(b.getAttribute("data-turn")) === __vrTurnDeg);
+  }
+}
+function __setVrTurnDeg(deg){
+  __vrTurnDeg = deg;
+  try{ localStorage.setItem(__vrTurnKey, String(deg)); }catch(_){}
+  __syncVrTurnButtons();
+}
+
 var __vrState = {
   active: false,
   grabCtrlIdx: -1,
@@ -5277,10 +5348,14 @@ var __vrState = {
   grabOffset: new R(),
   grabPlaneY: 0,
   grabStart: null,
+  panCtrlIdx: -1,
+  panLastLocal: new R(),
   hoverItem: null,
   telePoint: null,
+  teleValid: false,
   teleCtrlIdx: -1,
   snapLatch: false,
+  stickClickLatch: false,
   btnLatchL: [false, false],
   btnLatchR: [false, false]
 };
@@ -5296,6 +5371,12 @@ function __setLaserLen(ci, len){
 for(let ci = 0; ci < 2; ci++){
   let c = __vrCtrl[ci];
   c.userData.handedness = null;
+  let body = new We(new Ai(0.032, 0.028, 0.11), new Pt({ color: 0x1e293b }));
+  body.position.set(0, 0, 0.035);
+  let tip = new We(new pa(0.008, 10, 8), new Pt({ color: 0x38bdf8 }));
+  tip.position.set(0, 0, -0.022);
+  c.add(body, tip);
+
   let lg = new Ft();
   lg.setAttribute("position", new bt(new Float32Array([0,0,0, 0,0,-4]), 3));
   let line = new ps(lg, __vrLaserMat.clone());
@@ -5311,19 +5392,27 @@ for(let ci = 0; ci < 2; ci++){
     c.userData.handedness = null;
   });
 
+  // Trigger (select): parabolic arc teleportation (VR Sketch style)
   c.addEventListener("selectstart", () => {
     if(!__vrState.active || __vrState.grabItem) return;
-    let ray = __rayFromObj(c);
-    let fp = __intersectFloor(ray.origin, ray.dir, 0);
-    if(fp && fp.x >= __aptBounds.minX && fp.x <= __aptBounds.maxX && fp.z >= __aptBounds.minZ && fp.z <= __aptBounds.maxZ){
-      __vrState.teleCtrlIdx = ci;
-      __vrState.telePoint = fp;
-      __vrTeleRing.position.copy(fp);
+    __vrState.teleCtrlIdx = ci;
+    let arc = __computeTeleArc(__rayFromObj(c));
+    __vrTeleArc.visible = true;
+    __vrTeleArc.material.color.setHex(arc.valid ? 0x22d3ee : 0xef4444);
+    __vrTeleRing.material.color.setHex(arc.valid ? 0x22d3ee : 0xef4444);
+    if(arc.point){
+      __vrTeleRing.position.copy(arc.point);
       __vrTeleRing.visible = true;
+      __vrState.telePoint = arc.point;
+      __vrState.teleValid = arc.valid;
+    } else {
+      __vrTeleRing.visible = false;
+      __vrState.telePoint = null;
+      __vrState.teleValid = false;
     }
   });
   c.addEventListener("selectend", () => {
-    if(__vrState.teleCtrlIdx === ci && __vrState.telePoint){
+    if(__vrState.teleCtrlIdx === ci && __vrState.teleValid && __vrState.telePoint){
       let head = gt.xr.getCamera();
       let hPos = new R().setFromMatrixPosition(head.matrixWorld);
       let dx = __vrState.telePoint.x - hPos.x;
@@ -5331,15 +5420,22 @@ for(let ci = 0; ci < 2; ci++){
       __vrRig.position.x = Math.max(__aptBounds.minX, Math.min(__aptBounds.maxX, __vrRig.position.x + dx));
       __vrRig.position.z = Math.max(__aptBounds.minZ, Math.min(__aptBounds.maxZ, __vrRig.position.z + dz));
     }
-    __vrState.teleCtrlIdx = -1;
-    __vrState.telePoint = null;
-    __vrTeleRing.visible = false;
+    if(__vrState.teleCtrlIdx === ci){
+      __vrState.teleCtrlIdx = -1;
+      __vrState.telePoint = null;
+      __vrState.teleValid = false;
+      __vrTeleRing.visible = false;
+      __vrTeleArc.visible = false;
+    }
   });
+
+  // Grip (squeeze): grab furniture if aimed at it, otherwise VR Sketch grip-drag world panning
   c.addEventListener("squeezestart", () => {
     if(!__vrState.active) return;
     let ray = __rayFromObj(c);
     let hit = __pickFurniture(ray.origin, ray.dir);
     if(hit){
+      __vrState.panCtrlIdx = -1;
       __vrState.grabCtrlIdx = ci;
       __vrState.grabItem = hit.item;
       __vrState.grabStart = __getLayoutState(hit.item);
@@ -5350,6 +5446,10 @@ for(let ci = 0; ci < 2; ci++){
       __vrLasers[ci].material.color.setHex(0x22c55e);
       __selItem = hit.item;
       __updateHighlights();
+    } else if(!__vrState.grabItem){
+      __vrState.panCtrlIdx = ci;
+      __vrState.panLastLocal.copy(c.position);
+      __vrLasers[ci].material.color.setHex(0xf59e0b);
     }
   });
   c.addEventListener("squeezeend", () => {
@@ -5361,6 +5461,10 @@ for(let ci = 0; ci < 2; ci++){
       __selItem = null;
       __vrLasers[ci].material.color.setHex(0x38bdf8);
       __updateHighlights();
+    }
+    if(__vrState.panCtrlIdx === ci){
+      __vrState.panCtrlIdx = -1;
+      __vrLasers[ci].material.color.setHex(0x38bdf8);
     }
   });
 }
@@ -5398,9 +5502,12 @@ gt.xr.addEventListener("sessionend", () => {
   __vrState.active = false;
   __vrState.grabItem = null;
   __vrState.grabCtrlIdx = -1;
+  __vrState.panCtrlIdx = -1;
   __vrState.telePoint = null;
+  __vrState.teleValid = false;
   __vrState.teleCtrlIdx = -1;
   __vrTeleRing.visible = false;
+  __vrTeleArc.visible = false;
   __vrLasers.forEach(l => l.visible = false);
   Ss.add(mt);
   mt.near = 0.1;
@@ -5425,6 +5532,7 @@ function __buildQuestIntentUrl(){
 }
 
 function __showVRModal(msg){
+  __syncVrTurnButtons();
   let openLink = Je("vrOpenQuest");
   if(openLink){
     if(location.protocol === "https:"){
@@ -5465,6 +5573,16 @@ async function __enterVR(){
   }
 }
 
+function __rotateVrRigAroundHead(xrCam, ang){
+  let hWorld = new R().setFromMatrixPosition(xrCam.matrixWorld);
+  let dx = __vrRig.position.x - hWorld.x;
+  let dz = __vrRig.position.z - hWorld.z;
+  let c = Math.cos(ang), s = Math.sin(ang);
+  __vrRig.position.x = hWorld.x + dx * c + dz * s;
+  __vrRig.position.z = hWorld.z - dx * s + dz * c;
+  __vrRig.rotation.y += ang;
+}
+
 var __vrLastTs = 0;
 function __tickVR(now){
   let dt = __vrLastTs ? Math.min(0.05, (now - __vrLastTs) / 1000) : 0.016;
@@ -5485,11 +5603,11 @@ function __tickVR(now){
                : __vrCtrl[1].userData.handedness === "right" ? 1
                : (__vrCtrl[1].userData.handedness ? 1 : 0);
   let hRay = __rayFromObj(__vrCtrl[hoverIdx]);
-  let hit = __vrState.grabItem ? null : __pickFurniture(hRay.origin, hRay.dir);
+  let hit = (__vrState.grabItem || __vrState.panCtrlIdx >= 0) ? null : __pickFurniture(hRay.origin, hRay.dir);
   __hoverItem = hit ? hit.item : null;
 
   // Update laser length and color feedback for hover controller
-  if(!__vrState.grabItem){
+  if(!__vrState.grabItem && __vrState.panCtrlIdx !== hoverIdx && __vrState.teleCtrlIdx !== hoverIdx){
     if(hit){
       __setLaserLen(hoverIdx, hit.t);
       __vrLasers[hoverIdx].material.color.setHex(0x60a5fa);
@@ -5505,20 +5623,34 @@ function __tickVR(now){
     }
   }
 
-  // Update teleport preview ring
+  // Update parabolic teleport arc & preview ring
   if(__vrState.teleCtrlIdx >= 0){
-    let ray = __rayFromObj(__vrCtrl[__vrState.teleCtrlIdx]);
-    let fp = __intersectFloor(ray.origin, ray.dir, 0);
-    if(fp && fp.x >= __aptBounds.minX && fp.x <= __aptBounds.maxX && fp.z >= __aptBounds.minZ && fp.z <= __aptBounds.maxZ){
-      __vrState.telePoint = fp;
-      __vrTeleRing.position.copy(fp);
+    let arc = __computeTeleArc(__rayFromObj(__vrCtrl[__vrState.teleCtrlIdx]));
+    __vrTeleArc.visible = true;
+    __vrTeleArc.material.color.setHex(arc.valid ? 0x22d3ee : 0xef4444);
+    __vrTeleRing.material.color.setHex(arc.valid ? 0x22d3ee : 0xef4444);
+    __vrState.teleValid = arc.valid;
+    if(arc.point){
+      __vrState.telePoint = arc.point;
+      __vrTeleRing.position.copy(arc.point);
       __vrTeleRing.visible = true;
-      __setLaserLen(__vrState.teleCtrlIdx, fp.distanceTo(ray.origin));
-      __vrLasers[__vrState.teleCtrlIdx].material.color.setHex(0x22d3ee);
     } else {
       __vrState.telePoint = null;
       __vrTeleRing.visible = false;
     }
+  }
+
+  // VR Sketch grip-drag world panning (rig-local delta rotated into world XZ)
+  if(__vrState.panCtrlIdx >= 0 && !__vrState.grabItem){
+    let pc = __vrCtrl[__vrState.panCtrlIdx];
+    let ldx = pc.position.x - __vrState.panLastLocal.x;
+    let ldz = pc.position.z - __vrState.panLastLocal.z;
+    __vrState.panLastLocal.copy(pc.position);
+    let ry = __vrRig.rotation.y, cr = Math.cos(ry), sr = Math.sin(ry);
+    let wx = (ldx * cr + ldz * sr) * -1.6;
+    let wz = (-ldx * sr + ldz * cr) * -1.6;
+    __vrRig.position.x = Math.max(__aptBounds.minX, Math.min(__aptBounds.maxX, __vrRig.position.x + wx));
+    __vrRig.position.z = Math.max(__aptBounds.minZ, Math.min(__aptBounds.maxZ, __vrRig.position.z + wz));
   }
 
   // Dragging grabbed furniture
@@ -5547,7 +5679,7 @@ function __tickVR(now){
     __deleteSelected();
   };
 
-  // Poll Gamepads (Quest 2 Touch controllers)
+  // Poll Gamepads (VR Sketch-style layout: Right stick = move, Left stick = turn)
   for(let si = 0; si < session.inputSources.length; si++){
     let src = session.inputSources[si];
     let gp = src.gamepad;
@@ -5555,42 +5687,14 @@ function __tickVR(now){
     let axX = gp.axes.length >= 4 ? gp.axes[2] : (gp.axes[0] || 0);
     let axY = gp.axes.length >= 4 ? gp.axes[3] : (gp.axes[1] || 0);
 
-    if(src.handedness === "left"){
-      // Smooth walking
+    if(src.handedness === "right"){
+      // RIGHT STICK: Smooth walking relative to head gaze direction
       if(Math.hypot(axX, axY) > 0.16){
-        let spd = 1.85 * dt;
+        let spd = 2.0 * dt;
         let nx = __vrRig.position.x + (fwd.x * -axY + right.x * axX) * spd;
         let nz = __vrRig.position.z + (fwd.z * -axY + right.z * axX) * spd;
         __vrRig.position.x = Math.max(__aptBounds.minX, Math.min(__aptBounds.maxX, nx));
         __vrRig.position.z = Math.max(__aptBounds.minZ, Math.min(__aptBounds.maxZ, nz));
-      }
-      // X (btn 4) = Undo, Y (btn 5) = Delete grabbed/hovered
-      let btnX = gp.buttons[4]?.pressed, btnY = gp.buttons[5]?.pressed;
-      if(btnX && !__vrState.btnLatchL[0]) __undo();
-      if(btnY && !__vrState.btnLatchL[1]) deleteTarget();
-      __vrState.btnLatchL[0] = !!btnX;
-      __vrState.btnLatchL[1] = !!btnY;
-    } else if(src.handedness === "right"){
-      if(__vrState.grabItem){
-        // Rotate grabbed item smoothly with right thumbstick
-        if(Math.abs(axX) > 0.18){
-          __vrState.grabItem.group.rotation.y -= axX * 2.0 * dt;
-        }
-      } else {
-        // Snap turn 30° around headset position
-        if(Math.abs(axX) > 0.65 && !__vrState.snapLatch){
-          __vrState.snapLatch = true;
-          let ang = (axX > 0 ? -30 : 30) * Math.PI / 180;
-          let hWorld = new R().setFromMatrixPosition(xrCam.matrixWorld);
-          let dx = __vrRig.position.x - hWorld.x;
-          let dz = __vrRig.position.z - hWorld.z;
-          let c = Math.cos(ang), s = Math.sin(ang);
-          __vrRig.position.x = hWorld.x + dx * c - dz * s;
-          __vrRig.position.z = hWorld.z + dx * s + dz * c;
-          __vrRig.rotation.y += ang;
-        } else if(Math.abs(axX) < 0.25){
-          __vrState.snapLatch = false;
-        }
       }
       // A (btn 4) = Undo, B (btn 5) = Delete grabbed/hovered
       let btnA = gp.buttons[4]?.pressed, btnB = gp.buttons[5]?.pressed;
@@ -5598,6 +5702,41 @@ function __tickVR(now){
       if(btnB && !__vrState.btnLatchR[1]) deleteTarget();
       __vrState.btnLatchR[0] = !!btnA;
       __vrState.btnLatchR[1] = !!btnB;
+    } else if(src.handedness === "left"){
+      // LEFT STICK CLICK (btn 3): cycle turn step 60° -> 90° -> smooth (0)
+      let stickClick = gp.buttons[3]?.pressed;
+      if(stickClick && !__vrState.stickClickLatch){
+        let next = __vrTurnDeg === 60 ? 90 : (__vrTurnDeg === 90 ? 0 : 60);
+        __setVrTurnDeg(next);
+      }
+      __vrState.stickClickLatch = !!stickClick;
+
+      if(__vrState.grabItem){
+        // Rotate grabbed furniture smoothly with left thumbstick
+        if(Math.abs(axX) > 0.18){
+          __vrState.grabItem.group.rotation.y -= axX * 2.0 * dt;
+        }
+      } else if(__vrTurnDeg === 0){
+        // Smooth turn around head position
+        if(Math.abs(axX) > 0.18){
+          __rotateVrRigAroundHead(xrCam, -axX * 1.65 * dt);
+        }
+      } else {
+        // Snap turn (60° or 90°) around head position (right = clockwise, left = counter-clockwise)
+        if(Math.abs(axX) > 0.55 && !__vrState.snapLatch){
+          __vrState.snapLatch = true;
+          let ang = (axX > 0 ? -__vrTurnDeg : __vrTurnDeg) * Math.PI / 180;
+          __rotateVrRigAroundHead(xrCam, ang);
+        } else if(Math.abs(axX) < 0.25){
+          __vrState.snapLatch = false;
+        }
+      }
+      // X (btn 4) = Undo, Y (btn 5) = Delete grabbed/hovered
+      let btnX = gp.buttons[4]?.pressed, btnY = gp.buttons[5]?.pressed;
+      if(btnX && !__vrState.btnLatchL[0]) __undo();
+      if(btnY && !__vrState.btnLatchL[1]) deleteTarget();
+      __vrState.btnLatchL[0] = !!btnX;
+      __vrState.btnLatchL[1] = !!btnY;
     }
   }
   __updateHighlights();
@@ -5792,6 +5931,10 @@ Je("sbClose").onclick = () => __selectItem(null);
 Je("vrClose").onclick = () => Je("vrModal").classList.remove("show");
 Je("vrCopyUrl").onclick = __copyShareUrl;
 Je("vrModal").addEventListener("click", e => { if(e.target === Je("vrModal")) Je("vrModal").classList.remove("show"); });
+for(let b of document.querySelectorAll("#vrModal [data-turn]")){
+  b.onclick = () => __setVrTurnDeg(Number(b.getAttribute("data-turn")));
+}
+__syncVrTurnButtons();
 
 // Override room list clicks so walkMode teleports inside the live 3D room
 for(let r of Ju){
