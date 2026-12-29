@@ -232,13 +232,13 @@ button:focus-visible{outline:2px solid var(--accent)!important;outline-offset:1p
     <p id="vrModalMsg" style="margin:0 0 8px">Чтобы войти в виртуальную реальность, откройте эту ссылку по <b>HTTPS</b> в браузере шлема <b>Meta Quest Browser</b> и нажмите <b>«VR (Quest 2)»</b>.</p>
     <ul>
       <li><b>Правый стик</b> — плавная ходьба (вперёд/назад/вбок)</li>
-      <li><b>Левый стик (влево/вправо)</b> — поворот обзора (как в VR Sketch, без увода в сторону)</li>
+      <li><b>Левый стик (влево/вправо)</b> — поворот обзора на месте (по умолчанию <b>90°</b>, строго вокруг головы)</li>
       <li><b>Курок (Trigger)</b> — телепортация по дуге (голубое кольцо — можно, красное — стена)</li>
       <li><b>Хват (Grip) на пустом месте</b> — тянуть себя по комнате как в VR Sketch</li>
       <li><b>Хват (Grip) на мебели</b> — двигать предмет (левый стик вращает)</li>
       <li><b>B / Y</b> — удалить/скрыть предмет, <b>A / X</b> — отмена, <b>нажатие на левый стик</b> — шаг поворота</li>
     </ul>
-    <div class="vm-turn"><span>Шаг поворота:</span><button type="button" data-turn="60">60°</button><button type="button" data-turn="90">90°</button><button type="button" data-turn="0">Плавный</button></div>
+    <div class="vm-turn"><span>Шаг поворота:</span><button type="button" data-turn="45">45°</button><button type="button" data-turn="60">60°</button><button type="button" data-turn="90">90°</button><button type="button" data-turn="0">Плавный</button></div>
     <div class="vm-btns">
       <a id="vrOpenQuest" class="vm-btn quest" href="#">Открыть в Meta Quest Browser</a>
       <button id="vrCopyUrl" class="primary">Скопировать ссылку</button>
@@ -5275,13 +5275,13 @@ var __vrTeleRing = (function(){
 })();
 Ss.add(__vrTeleRing);
 
-var __vrTurnKey = "kvartira3d_vr_turn";
+var __vrTurnKey = "kvartira3d_vr_turn_v2";
 var __vrTurnDeg = (function(){
   try{
     let v = localStorage.getItem(__vrTurnKey);
-    if(v === "0" || v === "60" || v === "90") return Number(v);
+    if(v === "0" || v === "45" || v === "60" || v === "90") return Number(v);
   }catch(_){}
-  return 60;
+  return 90;
 })();
 
 var __vrTeleArc = (function(){
@@ -5413,12 +5413,13 @@ for(let ci = 0; ci < 2; ci++){
   });
   c.addEventListener("selectend", () => {
     if(__vrState.teleCtrlIdx === ci && __vrState.teleValid && __vrState.telePoint){
-      let head = gt.xr.getCamera();
-      let hPos = new R().setFromMatrixPosition(head.matrixWorld);
+      __vrRig.updateMatrixWorld(true);
+      let hPos = new R().setFromMatrixPosition(mt.matrixWorld);
       let dx = __vrState.telePoint.x - hPos.x;
       let dz = __vrState.telePoint.z - hPos.z;
-      __vrRig.position.x = Math.max(__aptBounds.minX, Math.min(__aptBounds.maxX, __vrRig.position.x + dx));
-      __vrRig.position.z = Math.max(__aptBounds.minZ, Math.min(__aptBounds.maxZ, __vrRig.position.z + dz));
+      __vrRig.position.x += dx;
+      __vrRig.position.z += dz;
+      __vrRig.updateMatrixWorld(true);
     }
     if(__vrState.teleCtrlIdx === ci){
       __vrState.teleCtrlIdx = -1;
@@ -5573,14 +5574,25 @@ async function __enterVR(){
   }
 }
 
-function __rotateVrRigAroundHead(xrCam, ang){
-  let hWorld = new R().setFromMatrixPosition(xrCam.matrixWorld);
-  let dx = __vrRig.position.x - hWorld.x;
-  let dz = __vrRig.position.z - hWorld.z;
-  let c = Math.cos(ang), s = Math.sin(ang);
-  __vrRig.position.x = hWorld.x + dx * c + dz * s;
-  __vrRig.position.z = hWorld.z - dx * s + dz * c;
+function __clampRigMoveByHead(dx, dz){
+  __vrRig.updateMatrixWorld(true);
+  let hPos = new R().setFromMatrixPosition(mt.matrixWorld);
+  let tx = Math.max(__aptBounds.minX + 0.15, Math.min(__aptBounds.maxX - 0.15, hPos.x + dx));
+  let tz = Math.max(__aptBounds.minZ + 0.15, Math.min(__aptBounds.maxZ - 0.15, hPos.z + dz));
+  __vrRig.position.x += (tx - hPos.x);
+  __vrRig.position.z += (tz - hPos.z);
+  __vrRig.updateMatrixWorld(true);
+}
+
+function __rotateVrRigAroundHead(ang){
+  __vrRig.updateMatrixWorld(true);
+  let hBefore = new R().setFromMatrixPosition(mt.matrixWorld);
   __vrRig.rotation.y += ang;
+  __vrRig.updateMatrixWorld(true);
+  let hAfter = new R().setFromMatrixPosition(mt.matrixWorld);
+  __vrRig.position.x += (hBefore.x - hAfter.x);
+  __vrRig.position.z += (hBefore.z - hAfter.z);
+  __vrRig.updateMatrixWorld(true);
 }
 
 var __vrLastTs = 0;
@@ -5590,9 +5602,10 @@ function __tickVR(now){
   let session = gt.xr.getSession();
   if(!session) return;
 
-  let xrCam = gt.xr.getCamera();
-  xrCam.updateMatrixWorld();
-  let me = xrCam.matrixWorld.elements;
+  // NEVER call xrCam.updateMatrixWorld() — ArrayCamera has parent=null and loses __vrRig transform!
+  // mt IS a child of __vrRig and receives the exact headset pose from WebXRManager.updateCamera(mt).
+  __vrRig.updateMatrixWorld(true);
+  let me = mt.matrixWorld.elements;
   let fwd = new R(-me[8], 0, -me[10]);
   if(fwd.lengthSq() > 1e-5) fwd.normalize();
   else fwd.set(0, 0, -1);
@@ -5649,8 +5662,7 @@ function __tickVR(now){
     let ry = __vrRig.rotation.y, cr = Math.cos(ry), sr = Math.sin(ry);
     let wx = (ldx * cr + ldz * sr) * -1.6;
     let wz = (-ldx * sr + ldz * cr) * -1.6;
-    __vrRig.position.x = Math.max(__aptBounds.minX, Math.min(__aptBounds.maxX, __vrRig.position.x + wx));
-    __vrRig.position.z = Math.max(__aptBounds.minZ, Math.min(__aptBounds.maxZ, __vrRig.position.z + wz));
+    __clampRigMoveByHead(wx, wz);
   }
 
   // Dragging grabbed furniture
@@ -5691,10 +5703,7 @@ function __tickVR(now){
       // RIGHT STICK: Smooth walking relative to head gaze direction
       if(Math.hypot(axX, axY) > 0.16){
         let spd = 2.0 * dt;
-        let nx = __vrRig.position.x + (fwd.x * -axY + right.x * axX) * spd;
-        let nz = __vrRig.position.z + (fwd.z * -axY + right.z * axX) * spd;
-        __vrRig.position.x = Math.max(__aptBounds.minX, Math.min(__aptBounds.maxX, nx));
-        __vrRig.position.z = Math.max(__aptBounds.minZ, Math.min(__aptBounds.maxZ, nz));
+        __clampRigMoveByHead((fwd.x * -axY + right.x * axX) * spd, (fwd.z * -axY + right.z * axX) * spd);
       }
       // A (btn 4) = Undo, B (btn 5) = Delete grabbed/hovered
       let btnA = gp.buttons[4]?.pressed, btnB = gp.buttons[5]?.pressed;
@@ -5703,10 +5712,10 @@ function __tickVR(now){
       __vrState.btnLatchR[0] = !!btnA;
       __vrState.btnLatchR[1] = !!btnB;
     } else if(src.handedness === "left"){
-      // LEFT STICK CLICK (btn 3): cycle turn step 60° -> 90° -> smooth (0)
+      // LEFT STICK CLICK (btn 3): cycle turn step 90° -> 60° -> 45° -> smooth (0)
       let stickClick = gp.buttons[3]?.pressed;
       if(stickClick && !__vrState.stickClickLatch){
-        let next = __vrTurnDeg === 60 ? 90 : (__vrTurnDeg === 90 ? 0 : 60);
+        let next = __vrTurnDeg === 90 ? 60 : (__vrTurnDeg === 60 ? 45 : (__vrTurnDeg === 45 ? 0 : 90));
         __setVrTurnDeg(next);
       }
       __vrState.stickClickLatch = !!stickClick;
@@ -5719,14 +5728,14 @@ function __tickVR(now){
       } else if(__vrTurnDeg === 0){
         // Smooth turn around head position
         if(Math.abs(axX) > 0.18){
-          __rotateVrRigAroundHead(xrCam, -axX * 1.65 * dt);
+          __rotateVrRigAroundHead(-axX * 1.65 * dt);
         }
       } else {
-        // Snap turn (60° or 90°) around head position (right = clockwise, left = counter-clockwise)
+        // Snap turn (90°, 60°, or 45°) around head position (right = clockwise, left = counter-clockwise)
         if(Math.abs(axX) > 0.55 && !__vrState.snapLatch){
           __vrState.snapLatch = true;
           let ang = (axX > 0 ? -__vrTurnDeg : __vrTurnDeg) * Math.PI / 180;
-          __rotateVrRigAroundHead(xrCam, ang);
+          __rotateVrRigAroundHead(ang);
         } else if(Math.abs(axX) < 0.25){
           __vrState.snapLatch = false;
         }
